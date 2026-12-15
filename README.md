@@ -4,7 +4,7 @@
 
 CIS 3100 (Containerization and App Dev) final project, Fall 2026. Vivan Dave.
 
-**Live on Google Cloud Run:** LIVE_URL_GOES_HERE
+**Live on Google Cloud Run:** https://app-processor-u7ii7axcrq-uc.a.run.app/
 
 ---
 
