@@ -189,7 +189,10 @@ gcloud pubsub subscriptions describe "${TOPIC}-dead-letter-sub" >/dev/null 2>&1 
 # Google creates the Cloud Storage service agent the first time it's asked for, and in a brand-new
 # project it can take a few minutes before IAM knows it exists. Wait up to ~4 minutes for it.
 GCS_OK=0
+# Already connected on an earlier run? Then there's nothing to wait for.
+if gcloud storage buckets notifications list "gs://${BUCKET}" 2>/dev/null | grep -q "topics/${TOPIC}\b"; then GCS_OK=1; fi
 for i in $(seq 1 24); do
+    [ "$GCS_OK" = "1" ] && break
     if gcloud pubsub topics add-iam-policy-binding "$TOPIC" --member="serviceAccount:${GCS_AGENT}" \
         --role=roles/pubsub.publisher >/dev/null 2>&1; then
         GCS_OK=1
@@ -209,10 +212,46 @@ ok "Every new file in gs://${BUCKET} publishes an OBJECT_FINALIZE message to ${T
 # ------------------------------------------------------------------------------------------------
 say "8/11  Building and pushing the two images (5-8 minutes the first time)"
 gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet >/dev/null 2>&1
-docker build -f app-processor/Dockerfile --target production -t "${REGISTRY}/app-processor:${TAG}" .
-docker build -f ai-worker/Dockerfile -t "${REGISTRY}/ai-worker:${TAG}" .
-docker push "${REGISTRY}/app-processor:${TAG}"
-docker push "${REGISTRY}/ai-worker:${TAG}"
+image_exists() { gcloud artifacts docker images describe "$1" >/dev/null 2>&1; }
+# Cloud Shell's connection to the registry sometimes drops mid-upload, so each push gets several tries.
+push_image() {
+    local n
+    for n in 1 2 3 4 5 6; do
+        docker push "$1" && return 0
+        warn "Upload didn't go through (network hiccup). Trying again in 20 seconds ($n/6)..."
+        sleep 20
+    done
+    return 1
+}
+# Last resort: let Google Cloud Build build and upload the image from inside Google's network.
+cloud_build() {   # cloud_build IMAGE DOCKERFILE [TARGET]
+    local cfg extra=""
+    cfg="$(mktemp --suffix=.yaml)"
+    [ -n "${3:-}" ] && extra=", '--target', '$3'"
+    printf "steps:\n- name: gcr.io/cloud-builders/docker\n  args: ['build', '-f', '%s'%s, '-t', '%s', '.']\nimages: ['%s']\n" "$2" "$extra" "$1" "$1" > "$cfg"
+    gcloud builds submit --config "$cfg" .
+}
+build_and_push() {   # build_and_push IMAGE DOCKERFILE [TARGET]
+    local image="$1" dockerfile="$2" target="${3:-}"
+    if image_exists "$image"; then
+        ok "${image##*/} is already uploaded"
+        return 0
+    fi
+    if [ -n "$target" ]; then
+        docker build -f "$dockerfile" --target "$target" -t "$image" .
+    else
+        docker build -f "$dockerfile" -t "$image" .
+    fi
+    push_image "$image" && return 0
+    warn "Cloud Shell couldn't upload ${image##*/}. Building it with Cloud Build instead (3-5 minutes)..."
+    gcloud services enable cloudbuild.googleapis.com >/dev/null
+    cloud_build "$image" "$dockerfile" "$target" || {
+        echo "Couldn't upload ${image}. Wait a few minutes and run the script again."
+        exit 1
+    }
+}
+build_and_push "${REGISTRY}/app-processor:${TAG}" app-processor/Dockerfile production
+build_and_push "${REGISTRY}/ai-worker:${TAG}" ai-worker/Dockerfile
 ok "Images tagged ${TAG}"
 
 # ------------------------------------------------------------------------------------------------
