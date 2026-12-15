@@ -18,23 +18,6 @@ CIS 3100 (Containerization and App Dev) final project, Fall 2026. Vivan Dave.
 6. The dashboard polls every 3 seconds, so you watch the asset go `PENDING → PROCESSING → COMPLETED` live. Click it to see the listing, copy it, or find similar items.
 7. Search works by meaning, not keywords, and it's cross-modal: typing "red running shoes" also compares your words against the photos themselves.
 
-## Architecture
-
-```mermaid
-flowchart LR
-    U[Seller's browser] -->|HTTPS, login + 2FA| A[app-processor<br/>Cloud Run, public]
-    A -->|1. save PENDING row| DB[(Cloud SQL<br/>PostgreSQL 16 + pgvector)]
-    A -->|2. upload file| GCS[(Cloud Storage<br/>private bucket)]
-    GCS -->|3. OBJECT_FINALIZE| PS[[Pub/Sub topic<br/>asset-uploads]]
-    PS -->|4. push + OIDC token| W[ai-worker<br/>Cloud Run, private]
-    W -->|5. generateContent + embeddings| V[Vertex AI<br/>Gemini + embedding models]
-    W -->|6. JSON -> columns + vectors| DB
-    A -->|status polling + vector search| DB
-    SM[Secret Manager] -.->|DB + SMTP passwords| A & W
-    GH[GitHub Actions] -.->|CI tests, build, deploy on main| AR[Artifact Registry] -.-> A & W
-```
-
-Locally the same two containers run with Docker Compose. Instead of Cloud Storage they share a Docker volume, and instead of Pub/Sub the worker polls Postgres with `FOR UPDATE SKIP LOCKED` (so the table works as a job queue). The AI is simulated locally so it's free and works offline. One environment variable, `ENV_MODE=LOCAL|CLOUD`, switches between the two.
 
 ## How it covers the rubric
 
@@ -136,29 +119,6 @@ docker compose exec ai-worker php bin/sdk_check.php   # check the Vertex AI SDK 
 docker compose down -v                            # delete the local database and uploads
 ```
 
-## Deploy to Google Cloud
-
-In Cloud Shell:
-
-```bash
-git clone https://github.com/<you>/<repo>.git && cd <repo>
-bash deploy/setup_gcp.sh
-```
-
-The script is safe to run more than once. It:
-
-* turns on the APIs
-* waits for Cloud SQL and creates the database and user
-* stores secrets in Secret Manager (it asks for the Mailtrap login once)
-* creates the private bucket, Artifact Registry and 4 service accounts with least-privilege roles
-* sets up Pub/Sub + the bucket notification
-* builds and pushes both images
-* checks which Gemini and embedding models the project can use (model names change over time, so nothing is hardcoded)
-* deploys both Cloud Run services and wires the push subscription to the worker
-* sets up Workload Identity Federation for GitHub
-
-At the end it prints the live URL, the first admin login, and 4 GitHub repository variables. Add those under **Settings → Secrets and variables → Actions → Variables**, and from then on every push to `main` is tested and deployed automatically.
-
 ## Configuration
 
 Everything is an environment variable. Locally the values come from `.env`. On Cloud Run they come from `--env-vars-file`, and the secrets from Secret Manager.
@@ -194,9 +154,6 @@ Everything is an environment variable. Locally the values come from `.env`. On C
 * Every asset query includes the user's id, so you can't read, search, download or delete someone else's files. The bucket isn't public; files only come out through `file.php` after that check.
 * The worker can only be called by Pub/Sub's service account (Cloud Run IAM), and it ignores events from any other bucket.
 
-## Cost / cleanup
-
-Cloud SQL is the only part that costs money while idle (db-f1-micro). Cloud Run scales to zero. To pause everything after grading:
 
 ```bash
 gcloud sql instances patch assets-db --activation-policy=NEVER     # stop the database
