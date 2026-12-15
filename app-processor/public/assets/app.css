@@ -1,0 +1,59 @@
+/* ListingLab theme on top of Bootstrap 5 */
+:root {
+    --ll-navy: #14213d;
+    --ll-accent: #ff7a45;
+}
+
+.ll-nav {
+    background: linear-gradient(90deg, var(--ll-navy), #1f3a68);
+}
+.ll-accent { color: var(--ll-accent); }
+.ll-accent-text { color: var(--ll-accent); }
+
+.ll-service { transition: border-color .15s; }
+.ll-service:hover { border-color: var(--ll-accent) !important; }
+
+.ll-usage { min-width: 260px; }
+
+.ll-stat { background: #fff; border: 1px solid #e3e6ea; }
+.ll-stat-pending    { border-top: 3px solid #6c757d; }
+.ll-stat-processing { border-top: 3px solid #0d6efd; }
+.ll-stat-retrying   { border-top: 3px solid #ffc107; }
+.ll-stat-completed  { border-top: 3px solid #198754; }
+.ll-stat-failed     { border-top: 3px solid #dc3545; }
+
+.ll-drop {
+    display: block;
+    border: 2px dashed #b8c2cc;
+    background: #fafbfc;
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+}
+.ll-drop:hover, .ll-drop-active {
+    border-color: var(--ll-accent);
+    background: #fff5f0;
+}
+
+.ll-row { cursor: pointer; }
+.ll-thumb-cell { width: 64px; }
+.ll-thumb {
+    width: 48px;
+    height: 48px;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+.ll-thumb-ext {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #eef1f5;
+    color: #495057;
+    font-size: .7rem;
+    font-weight: 700;
+}
+.ll-file { min-width: 150px; max-width: 220px; }
+.ll-title { min-width: 160px; max-width: 320px; }
+.ll-plan-select { min-width: 8.5rem; }
+.ll-error { max-width: 260px; }
+.ll-preview { max-height: 360px; display: block; margin: 0 auto; }
+.ll-pre { white-space: pre-line; }

@@ -1,0 +1,18 @@
+{
+    "name": "vivan64/listinglab",
+    "description": "ListingLab: AI product listings for small online sellers (CIS 3100 final project)",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.2",
+        "google/cloud-ai-platform": "^1.67",
+        "google/cloud-storage": "^2.6"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true,
+        "platform": {
+            "php": "8.3.0"
+        }
+    }
+}

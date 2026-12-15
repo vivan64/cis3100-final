@@ -1,0 +1,12 @@
+# Secrets: never put these on GitHub
+.env
+*.pem
+*.key
+*service-account*.json
+
+# Libraries and local data (rebuilt by Composer / Docker)
+vendor/
+storage/
+.phpunit.cache/
+.phpunit.result.cache
+*.log

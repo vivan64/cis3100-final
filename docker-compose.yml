@@ -1,0 +1,88 @@
+# ListingLab on your computer: PostgreSQL + pgvector, the web app, and the AI worker.
+#   Start:   docker compose up -d --build      then open http://localhost:8080
+#   Logs:    docker compose logs -f ai-worker
+#   Tests:   docker compose --profile test run --rm tests
+#   Reset:   docker compose down -v            (deletes the local database and uploads)
+name: listinglab
+
+x-app-env: &app-env
+  ENV_MODE: LOCAL                   # local disk instead of Cloud Storage, poller instead of Pub/Sub
+  AI_MODE: ${AI_MODE:-simulate}     # free offline AI stand-in (Vertex AI is used in the cloud)
+  APP_ENV: ${APP_ENV:-development}
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: ${POSTGRES_DB:-listinglab}
+  DB_USER: ${POSTGRES_USER:-listinglab}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your .env file}
+  UPLOAD_DIR: /data/uploads
+  RETRY_BASE_SECONDS: "5"
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-listinglab}
+      POSTGRES_USER: ${POSTGRES_USER:-listinglab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your .env file}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # turns on pgvector the first time
+    shm_size: 256mb                                # Postgres uses shared memory to build the HNSW indexes
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    # No "ports:" on purpose: only the app containers can reach the database.
+
+  app-processor:
+    build:
+      context: .
+      dockerfile: app-processor/Dockerfile
+      target: production
+    image: listinglab-app-processor
+    env_file: .env
+    environment: *app-env
+    ports:
+      - "8080:8080"
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai-worker:
+    build:
+      context: .
+      dockerfile: ai-worker/Dockerfile
+    image: listinglab-ai-worker
+    command: ["php", "/var/www/html/ai-worker/worker/poller.php"]
+    env_file: .env
+    environment: *app-env
+    volumes:
+      - uploads:/data/uploads                      # same volume as the app, like a shared bucket
+    depends_on:
+      app-processor:
+        condition: service_healthy                 # the app runs the migrations first
+    restart: unless-stopped
+
+  tests:
+    build:
+      context: .
+      dockerfile: app-processor/Dockerfile
+      target: test
+    profiles: ["test"]                             # only runs when you ask for it
+    environment:
+      DB_HOST: db
+      DB_NAME: listinglab_test                     # a separate database, so tests never touch your data
+      DB_USER: ${POSTGRES_USER:-listinglab}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  uploads:

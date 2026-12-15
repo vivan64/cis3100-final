@@ -1,0 +1,6 @@
+# Keep Linux line endings for everything Docker and Postgres read (Windows would add \r and break them)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.mp3 binary

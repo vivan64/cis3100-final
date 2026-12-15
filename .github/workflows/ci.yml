@@ -1,0 +1,115 @@
+# CI/CD for ListingLab
+#   Every push and pull request: PHP syntax check, PHPUnit against a real PostgreSQL + pgvector,
+#   the offline Vertex AI SDK check, and both Docker images are built.
+#   Every push (merge) to main: both images go to Artifact Registry and are deployed to Cloud Run.
+#   GitHub signs in to Google with Workload Identity Federation, so there's no key file or password anywhere.
+#   The deploy job turns on once the 4 repository variables printed by deploy/setup_gcp.sh are added.
+name: CI/CD
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: listinglab
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: listinglab_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U listinglab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up PHP 8.3, Composer and PHPUnit
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_pgsql, bcmath
+          tools: composer, phpunit:10
+
+      - name: Install the Google Cloud SDKs
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Check PHP syntax
+        run: find shared app-processor ai-worker bin tests -name '*.php' -not -path 'shared/lib/*' -print0 | xargs -0 -n1 php -l
+
+      - name: Unit and integration tests
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_NAME: listinglab_test
+          DB_USER: listinglab
+          DB_PASSWORD: ci_password
+        run: phpunit --testdox
+
+      - name: Vertex AI SDK check (offline, no credentials)
+        run: php bin/sdk_check.php
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app-processor image (multi-stage)
+        run: docker build -f app-processor/Dockerfile --target production -t listinglab-app-processor:ci .
+
+      - name: Build the ai-worker image (multi-stage)
+        run: docker build -f ai-worker/Dockerfile -t listinglab-ai-worker:ci .
+
+      - name: Both images run as a non-root user
+        run: |
+          test "$(docker run --rm --entrypoint id listinglab-app-processor:ci -u)" != "0"
+          test "$(docker run --rm listinglab-ai-worker:ci id -u)" != "0"
+          echo "OK: both containers run as uid $(docker run --rm listinglab-ai-worker:ci id -u)"
+
+  deploy:
+    needs: [test, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # lets GitHub prove to Google which repo this is (Workload Identity Federation)
+    env:
+      REGION: ${{ vars.GCP_REGION }}
+      REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/listinglab
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to Google Cloud (no keys)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push both images to Artifact Registry
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -f app-processor/Dockerfile --target production -t "$REGISTRY/app-processor:$GITHUB_SHA" .
+          docker build -f ai-worker/Dockerfile -t "$REGISTRY/ai-worker:$GITHUB_SHA" .
+          docker push "$REGISTRY/app-processor:$GITHUB_SHA"
+          docker push "$REGISTRY/ai-worker:$GITHUB_SHA"
+
+      - name: Deploy to Cloud Run (keeps the existing settings, secrets and IAM)
+        run: |
+          gcloud run deploy ai-worker --image "$REGISTRY/ai-worker:$GITHUB_SHA" --region "$REGION" --quiet
+          gcloud run deploy app-processor --image "$REGISTRY/app-processor:$GITHUB_SHA" --region "$REGION" --quiet
+          echo "Live at: $(gcloud run services describe app-processor --region "$REGION" --format='value(status.url)')"
