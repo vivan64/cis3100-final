@@ -100,16 +100,21 @@ else
 fi
 ok "Database user ${DB_USER} (random password, kept in listinglab-db-password)"
 
-if secret_exists listinglab-smtp-user && [ "${RESET_SMTP:-0}" != "1" ]; then
-    ok "Mailtrap login already saved (run with RESET_SMTP=1 to change it)"
+if secret_exists listinglab-smtp-user && secret_exists listinglab-smtp-host && [ "${RESET_SMTP:-0}" != "1" ]; then
+    ok "Email (SMTP) login already saved (run with RESET_SMTP=1 to change it)"
 else
     echo "    Paste your Mailtrap SMTP login (Mailtrap > Sandboxes > your inbox > Integration > SMTP)."
-    read -rp  "    Mailtrap Username: " SMTP_USER_IN
-    read -rsp "    Mailtrap Password (you won't see it as you paste): " SMTP_PASS_IN
+    echo "    Press Enter on the first two to accept the value in [brackets]."
+    read -rp  "    SMTP server [sandbox.smtp.mailtrap.io]: " SMTP_HOST_IN
+    read -rp  "    SMTP port [2525]: " SMTP_PORT_IN
+    read -rp  "    SMTP username: " SMTP_USER_IN
+    read -rsp "    SMTP password (you won't see it as you paste): " SMTP_PASS_IN
     echo
+    put_secret listinglab-smtp-host "${SMTP_HOST_IN:-sandbox.smtp.mailtrap.io}"
+    put_secret listinglab-smtp-port "${SMTP_PORT_IN:-2525}"
     put_secret listinglab-smtp-user "$SMTP_USER_IN"
     put_secret listinglab-smtp-password "$SMTP_PASS_IN"
-    ok "Mailtrap login saved"
+    ok "Email login saved"
 fi
 
 NEW_ADMIN_PASSWORD=""
@@ -148,7 +153,7 @@ project_role "$WORKER_SA" roles/cloudsql.client
 project_role "$WORKER_SA" roles/aiplatform.user          # Gemini + embeddings
 bucket_role "serviceAccount:${APP_SA}"    roles/storage.objectAdmin    # upload / show / delete files
 bucket_role "serviceAccount:${WORKER_SA}" roles/storage.objectViewer   # read files only
-for s in listinglab-db-password listinglab-smtp-user listinglab-smtp-password listinglab-admin-password; do
+for s in listinglab-db-password listinglab-smtp-host listinglab-smtp-port listinglab-smtp-user listinglab-smtp-password listinglab-admin-password; do
     secret_role "$s" "$APP_SA"
 done
 secret_role listinglab-db-password "$WORKER_SA"
@@ -181,7 +186,21 @@ for t in "$TOPIC" "${TOPIC}-dead-letter"; do
 done
 gcloud pubsub subscriptions describe "${TOPIC}-dead-letter-sub" >/dev/null 2>&1 \
     || gcloud pubsub subscriptions create "${TOPIC}-dead-letter-sub" --topic="${TOPIC}-dead-letter" >/dev/null
-retry gcloud pubsub topics add-iam-policy-binding "$TOPIC" --member="serviceAccount:${GCS_AGENT}" --role=roles/pubsub.publisher >/dev/null
+# Google creates the Cloud Storage service agent the first time it's asked for, and in a brand-new
+# project it can take a few minutes before IAM knows it exists. Wait up to ~4 minutes for it.
+GCS_OK=0
+for i in $(seq 1 24); do
+    if gcloud pubsub topics add-iam-policy-binding "$TOPIC" --member="serviceAccount:${GCS_AGENT}" \
+        --role=roles/pubsub.publisher >/dev/null 2>&1; then
+        GCS_OK=1
+        break
+    fi
+    [ "$i" = "1" ] && printf '    Waiting for Google to finish creating the Cloud Storage service agent (a few minutes in new projects)'
+    printf '.'
+    sleep 10
+done
+echo
+[ "$GCS_OK" = "1" ] || warn "Cloud Storage's agent still isn't ready. The next command will try to grant it; if it fails, wait 5 minutes and re-run the script."
 if ! gcloud storage buckets notifications list "gs://${BUCKET}" 2>/dev/null | grep -q "topics/${TOPIC}\b"; then
     gcloud storage buckets notifications create "gs://${BUCKET}" --topic="$TOPIC" --event-types=OBJECT_FINALIZE --payload-format=json >/dev/null
 fi
@@ -270,8 +289,6 @@ EOF
 APP_ENV_FILE="$(mktemp)"
 cat "$WORKER_ENV" > "$APP_ENV_FILE"
 cat >> "$APP_ENV_FILE" <<EOF
-SMTP_HOST: "sandbox.smtp.mailtrap.io"
-SMTP_PORT: "2525"
 MAIL_FROM: "noreply@listinglab.app"
 INITIAL_ADMIN_EMAIL: "${ADMIN_EMAIL}"
 MAX_UPLOAD_MB: "15"
@@ -291,7 +308,7 @@ ok "ai-worker: ${WORKER_URL} (private: only pubsub-invoker-sa may call it)"
 gcloud run deploy app-processor --image "${REGISTRY}/app-processor:${TAG}" --region "$REGION" \
     --service-account "$APP_SA" --allow-unauthenticated \
     --add-cloudsql-instances "$SQL_CONN" --env-vars-file "$APP_ENV_FILE" \
-    --set-secrets "DB_PASSWORD=listinglab-db-password:latest,SMTP_USER=listinglab-smtp-user:latest,SMTP_PASSWORD=listinglab-smtp-password:latest,INITIAL_ADMIN_PASSWORD=listinglab-admin-password:latest" \
+    --set-secrets "DB_PASSWORD=listinglab-db-password:latest,SMTP_HOST=listinglab-smtp-host:latest,SMTP_PORT=listinglab-smtp-port:latest,SMTP_USER=listinglab-smtp-user:latest,SMTP_PASSWORD=listinglab-smtp-password:latest,INITIAL_ADMIN_PASSWORD=listinglab-admin-password:latest" \
     --memory 512Mi --cpu 1 --concurrency 40 --timeout 120 --min-instances 0 --max-instances 3 --quiet
 APP_URL="$(gcloud run services describe app-processor --region "$REGION" --format='value(status.url)')"
 rm -f "$WORKER_ENV" "$APP_ENV_FILE"
